@@ -183,6 +183,7 @@ echo "OPENAIR3_DIR="$OPENAIR3_DIR
 echo "OPENAIR_TARGETS="$OPENAIR_TARGETS
 
 echo "Bring up eNB interface"
+pkill LTE_RAL_ENB
 pkill oaisim_eNB
 pkill oaisim_eNB
 pkill cell_rrm
