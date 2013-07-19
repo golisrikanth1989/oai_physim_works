@@ -2,15 +2,16 @@
 # % Organisation: Eurecom (and Linkoping University)
 # % E-mail: mirsad.cirkic@liu.se
 
-if(paramsinitialized)
-  disp("This code is so far only written for single runs. Multiple \
-      runs will overwrite the previous measurement data, i.e., the \
-      data structures are not defined for multiple runs. You will need to \
-      add code in order to save the intermediate measurements.")
+if(paramsinitialized && ~LSBSWITCH_FLAG)
+  disp(["\n\n------------\nThis code is, so far, only written for single runs. Multiple " ... 
+	"runs will overwrite the previous measurement data, i.e., the " ...
+	"data structures are not defined for multiple runs. You will need to " ...
+	"add code in order to save the intermediate measurements and the " ...
+	"corresponding timestamps.\n------------"])
   N=76800;
   M=4;
-  signalB2A=zeros(N,1);
   signalA2B=zeros(N,4);
+  signalB2A=zeros(N,4);
   indA=find(active_rfA==1);
   indB=find(active_rfB==1);
   Nanta=length(indA);
@@ -22,32 +23,39 @@ if(paramsinitialized)
   endif
   
 # %% ------- Prepare the signals for both A2B and B2A ------- %%
-  [Da2b_T, signalA2B]=genrandpskseq(N,M,amp);
-  signalA2B=repmat(signalA2B,1,4);
+  signalA2B=zeros(N,4);
   signalB2A=zeros(N,4);
-  [Db2a_T,tmps]=genorthqpskseq(Nantb,N,amp);
-  ind=1;
+  ia=1; ib=1;
+  Db2a_T=[];
   for i=1:4
-    if(indB(ind)==i)
-      signalB2A(:,i)=tmps(:,ind);
-      if(length(indB)> ind) ind=ind+1; endif
+    if(indA(ia)==i)
+      [Da2b_T, tmps]=genrandpskseq(N,M,amp);
+      signalA2B(:,i)=tmps;
+      if(length(indA)> ia) ia=ia+1; endif
+    endif
+    if(indB(ib)==i)      
+      % This part could be improved by creating fully orthogonal sequences
+      [tmpd, tmps]=genrandpskseq(N,M,amp);
+      signalB2A(:,i)=tmps;
+      Db2a_T=[Db2a_T tmpd];
+      if(length(indB)> ib) ib=ib+1; endif
     endif
   endfor
     
-# %% ------- Node A to B transmission/reception ------- %%	
-  rf_mode_current = rf_mode + (DMAMODE_TX+TXEN)*active_rfA +(DMAMODE_RX+RXEN)*active_rfB;
-  oarf_config_exmimo(card, freq_rx,freq_tx,tdd_config,syncmode,rx_gain,tx_gain,eNB_flag,rf_mode_current,rf_rxdc,rf_local,rf_vcocal,rffe_rxg_low,rffe_rxg_final,rffe_band,autocal_mode);	
-  oarf_send_frame(card,signalA2B,n_bit);
-  receivedB2A=oarf_get_frame(card);
-  oarf_stop(card);
-  
-# %% ------- Node B to A transmission/reception ------- %%	
+# %% ------- Node B to A transmission ------- %%	
   rf_mode_current = rf_mode + (DMAMODE_TX+TXEN)*active_rfB +(DMAMODE_RX+RXEN)*active_rfA;
   oarf_config_exmimo(card, freq_rx,freq_tx,tdd_config,syncmode,rx_gain,tx_gain,eNB_flag,rf_mode_current,rf_rxdc,rf_local,rf_vcocal,rffe_rxg_low,rffe_rxg_final,rffe_band,autocal_mode);
   oarf_send_frame(card,signalB2A,n_bit);
   receivedB2A=oarf_get_frame(card);
   oarf_stop(card);
 
+# %% ------- Node A to B transmission ------- %%	
+  rf_mode_current = rf_mode + (DMAMODE_TX+TXEN)*active_rfA +(DMAMODE_RX+RXEN)*active_rfB;
+  oarf_config_exmimo(card, freq_rx,freq_tx,tdd_config,syncmode,rx_gain,tx_gain,eNB_flag,rf_mode_current,rf_rxdc,rf_local,rf_vcocal,rffe_rxg_low,rffe_rxg_final,rffe_band,autocal_mode);	
+  oarf_send_frame(card,signalA2B,n_bit);
+  receivedA2B=oarf_get_frame(card);
+  oarf_stop(card);
+  
 # %% ------- Do the A to B channel estimation ------- %%	
   Da2b_R=zeros(Niter*120,Nantb*301);
   for i=0:119;
@@ -56,17 +64,18 @@ if(paramsinitialized)
     fblock=fft(ifblock);
     fblock(1,:)=[];
     fblock(151:360,:)=[];
-    Da2b_R(iter*120+i+1,:)=vec(fblock);	      
+    Da2b_R((Niter-1)*120+i+1,:)=vec(fblock);	      
   endfor
-  HA2B=conj(Da2b_T).*Da2b_R;
+  HA2B=repmat(conj(Da2b_T),1,Nantb).*Da2b_R;
   phasesA2B=unwrap(angle(HA2B));
   if(mean(var(phasesA2B))>0.5) 
     disp("The phases of your estimates are a bit high (larger than 0.5 rad.), something is wrong.");
   endif
   
-  chanestsA2B=diag(Da2b_T'*Da2b_R)/size(Da2b_T,1);
-  for i=0:(Nantb-1)
-    fchanestsA2B(:,i+1)=[0; chanestsA2B(301*i+[1:150]); zeros(210,1); chanestsA2B(301*i+[151:301])];
+  chanestsA2B=reshape(diag(repmat(Da2b_T,1,Nantb)'*Da2b_R)/size(Da2b_T,1),301,Nantb);
+  fchanestsA2B=zeros(512,Nantb);
+  for i=1:Nantb
+    fchanestsA2B(:,i)=[0; chanestsA2B([1:150],i); zeros(210,1); chanestsA2B(151:301,i)];
   endfor
   tchanestsA2B=ifft(fchanestsA2B);
   
@@ -78,7 +87,7 @@ if(paramsinitialized)
     fblock=fft(ifblock);
     fblock(1,:)=[];
     fblock(151:360,:)=[];
-    Db2a_R(iter*120+i+1,:)=fblock.';
+    Db2a_R((Niter-1)*120+i+1,:)=fblock.';
   endfor  
   HB2A=conj(repmat(Db2a_T,Niter,1)).*repmat(Db2a_R,1,Nantb);
   phasesB2A=unwrap(angle(HB2A));
@@ -137,5 +146,7 @@ if(paramsinitialized)
 	
 		
 else
-  error("You have to run init.params.m first!")
-end
+  if(LSBSWITCH_FLAG) error("You have to unset the LSB switch flag (LSBSWITCH_FLAG) in initparams.m.\n")
+  else error("You have to run init.params.m first!")
+  endif
+endif
