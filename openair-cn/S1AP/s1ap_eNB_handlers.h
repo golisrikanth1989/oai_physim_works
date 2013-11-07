@@ -31,19 +31,7 @@
 #ifndef S1AP_ENB_HANDLERS_H_
 #define S1AP_ENB_HANDLERS_H_
 
-int s1ap_eNB_handle_message(eNB_mme_desc_t *eNB_desc_p,
-                            sctp_queue_item_t *packet_p);
-
-int s1ap_eNB_handle_s1_setup_response(eNB_mme_desc_t *eNB_desc_p,
-                                      sctp_queue_item_t *packet_p,
-                                      struct s1ap_message_s *message);
-
-int s1ap_eNB_handle_s1_setup_failure(eNB_mme_desc_t *eNB_desc_p,
-                                     sctp_queue_item_t *packet_p,
-                                     struct s1ap_message_s *message);
-
-int s1ap_eNB_handle_initial_context_request(eNB_mme_desc_t *eNB_desc_p,
-        sctp_queue_item_t *packet_p,
-        struct s1ap_message_s *message_p);
+int s1ap_eNB_handle_message(uint32_t assoc_id, int32_t stream,
+                            const uint8_t * const data, const uint32_t data_length);
 
 #endif /* S1AP_ENB_HANDLERS_H_ */
