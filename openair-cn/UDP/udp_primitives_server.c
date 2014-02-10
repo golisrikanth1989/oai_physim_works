@@ -134,7 +134,7 @@ int udp_create_socket(int port, char *address, task_id_t task_id)
 
 void *udp_receiver_thread(void *arg_p)
 {
-    uint8_t buffer[1024];
+    uint8_t buffer[2048];
 
     struct udp_socket_desc_s *udp_sock_p = (struct udp_socket_desc_s *)arg_p;
 
