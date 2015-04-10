@@ -42,13 +42,18 @@
 
 #   if defined(ENABLE_ITTI)
 
-/*! \fn rrc_eNB_process_GTPV1U_CREATE_TUNNEL_RESP(MessageDef *msg_pP, const char *msg_name_pP, instance_t instanceP)
+/*! \fn rrc_eNB_process_GTPV1U_CREATE_TUNNEL_RESP(const protocol_ctxt_t* const ctxt_pP, MessageDef *msg_pP, const char *msg_name_pP)
  *\brief Process GTPV1U_ENB_CREATE_TUNNEL_RESP message received from GTPV1U, retrieve the enb teid created.
- *\param msg_p Message received by RRC.
- *\param msg_name Message name.
- *\param instance Message instance.
+ *\param ctxt_pP Running context
+ *\param msg_pP Message received by RRC.
+ *\param msg_name_pP Message name.
  *\return 0 when successful, -1 if the UE index can not be retrieved. */
-int rrc_eNB_process_GTPV1U_CREATE_TUNNEL_RESP(MessageDef *msg_pP, const char *msg_name_pP, instance_t instanceP);
+int
+rrc_eNB_process_GTPV1U_CREATE_TUNNEL_RESP(
+  const protocol_ctxt_t* const ctxt_pP,
+  MessageDef* msg_pP,
+  const char* msg_name_pP
+);
 
 #   endif
 # endif /* defined(ENABLE_USE_MME) */
