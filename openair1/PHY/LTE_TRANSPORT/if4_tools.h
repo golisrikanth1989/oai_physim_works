@@ -38,7 +38,6 @@
 * \warning
 */
 
-#include <stdint.h>
 #include "PHY/defs.h"
 
 /// Macro for IF4 packet type
@@ -57,7 +56,7 @@ struct IF4_header {
   /// Frame Status
   uint32_t frame_status;
 
-};
+} __attribute__ ((__packed__));
 
 typedef struct IF4_header IF4_header_t;
 #define sizeof_IF4_header_t 12 
@@ -71,3 +70,5 @@ void gen_IF4_prach_header(IF4_header_t*, int, int);
 void send_IF4(PHY_VARS_eNB*, int, int, uint16_t, int);
 
 void recv_IF4(PHY_VARS_eNB*, int*, int*, uint16_t*, uint32_t*);
+
+void malloc_IF4_buffer(PHY_VARS_eNB*);
