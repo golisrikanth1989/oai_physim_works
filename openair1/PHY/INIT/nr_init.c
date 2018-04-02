@@ -30,6 +30,9 @@ int phy_init_nr_gNB(nfapi_param_t* nfapi_params)
   nfapi_params->subframe_config.dl_cyclic_prefix_type.value = 0; //NORMAL
   nfapi_params->rf_config.dl_channel_bandwidth.value = 106;
   nfapi_params->rf_config.ul_channel_bandwidth.value = 106;
+  nfapi_params->rf_config.tx_antenna_ports.value = 1;
+
+  nfapi_params->sch_config.physical_cell_id.value = 0;
 
   return 0;
 }
