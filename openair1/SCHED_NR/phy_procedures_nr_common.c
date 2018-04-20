@@ -69,7 +69,7 @@ int nr_get_ssb_start_symbol(nfapi_config_request_t *cfg, NR_DL_FRAME_PARMS *fp)
     AssertFatal(0==1, "Invalid numerology index %d for the synchronization block\n", mu);
   }
 
-  if (cfg->sch_config.half_frame_index)
+  if (cfg->sch_config.half_frame_index.value)
     symbol += (5 * fp->symbols_per_slot * fp->slots_per_subframe);
 
   return symbol;
