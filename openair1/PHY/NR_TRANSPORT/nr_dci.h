@@ -25,53 +25,6 @@
 #include "PHY/defs_gNB.h"
 #include "PHY/NR_REFSIG/nr_refsig.h"
 
-typedef enum {
-  nr_dci_format_0_0=0,
-  nr_dci_format_0_1,
-  nr_dci_format_2_0,
-  nr_dci_format_2_1,
-  nr_dci_format_2_2,
-  nr_dci_format_2_3,
-  nr_dci_format_1_0,
-  nr_dci_format_1_1,
-} nr_dci_format_e;
-
-typedef enum {
-  nr_rnti_type_SI_RNTI=0,
-  nr_rnti_type_RA_RNTI,
-  nr_rnti_type_C_RNTI,
-  nr_rnti_type_TC_RNTI,
-  nr_rnti_type_CS_RNTI,
-  nr_rnti_type_P_RNTI
-} nr_rnti_type_e;
-
-typedef struct {
-  uint8_t param_O;
-  uint8_t param_M;
-  uint8_t nb_ss_sets_per_slot;
-  uint8_t first_symbol_idx;
-} nr_pdcch_ss_params_t;
-
-typedef struct {
-  uint8_t n_rb;
-  uint8_t n_symb;
-  uint8_t rb_offset;
-  nr_cce_reg_mapping_type_e cr_mapping_type;
-  nr_ssb_and_cset_mux_pattern_type_e mux_pattern;
-  nr_coreset_precoder_granularity_type_e precoder_granularity;
-  nr_coreset_config_type_e config_type;
-} nr_pdcch_coreset_params_t;
-
-typedef struct {
-  uint8_t first_slot;
-  uint8_t nb_slots;
-  uint8_t sfn_mod2;
-  uint32_t dmrs_scrambling_id;
-  nr_cce_t cce_list[NR_MAX_PDCCH_AGG_LEVEL];
-  nr_pdcch_ss_params_t ss_params;
-  nr_pdcch_coreset_params_t coreset_params;
-} nr_pdcch_vars_t;
-
 typedef unsigned __int128 uint128_t;
 
 uint8_t nr_get_dci_size(nfapi_nr_dci_format_e format,
