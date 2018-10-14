@@ -19,45 +19,44 @@
  *      contact@openairinterface.org
  */
 
-#include "PHY/CODING/nrPolar_tools/nr_polar_defs.h"
+/*! \file gNB_scheduler_RA.c
+ * \brief primitives used for random access
+ * \author
+ * \date
+ * \email:
+ * \version
+ */
 
-void nr_polar_channel_interleaver_pattern(uint16_t *cip, uint8_t I_BIL, uint16_t E){
-	
-	if (I_BIL == 1) {
-		uint16_t T=0, k;
-		while( ((T/2)*(T+1)) < E ) T++;
-		
-		
-		int16_t **v = malloc(T * sizeof(*v));
-		for (int i = 0; i <= T-1; i++) v[i] = malloc((T-i) * sizeof(*(v[i])));
-		
-		k=0;
-		for (int i = 0; i <= T-1; i++) {
-			for (int j = 0; j <= (T-1)-i; j++) {
-				if (k<E) {
-					v[i][j] = k;
-				} else {
-					v[i][j] = (-1);
-				}
-				k++;					
-			}
-		}
-		
-		k=0;
-		for (int j = 0; j <= T-1; j++) {
-					for (int i = 0; i <= (T-1)-j; i++) {
-						if ( v[i][j] != (-1) ) {
-							cip[k]=v[i][j];
-							k++;
-						}
-					}
-				}
-		
-		for (int i = 0; i <= T-1; i++) free(v[i]);
-		free(v);
-		
-	} else {
-		for (int i=0; i<=E-1; i++) cip[i]=i;
-	}
-	
+#include nr_mac_gNB.h
+
+void
+schedule_RA(module_id_t module_idP, frame_t frameP, sub_frame_t subframeP)
+{
+
+  eNB_MAC_INST *mac = RC.mac[module_idP];
+  COMMON_channels_t *cc = mac->common_channels;
+  RA_t *ra;
+  uint8_t i;
+
+  start_meas(&mac->schedule_ra);
+
+
+  for (CC_id = 0; CC_id < MAX_NUM_CCs; CC_id++) {
+
+    for (i = 0; i < NB_RA_PROC_MAX; i++) {
+
+	    ra = (RA_t *) & cc[CC_id].ra[i];
+      //LOG_D(MAC,"RA[state:%d]\n",ra->state);
+
+	    if (ra->state == MSG2)
+        generate_Msg2(module_idP, CC_id, frameP, subframeP, ra);
+	    else if (ra->state == MSG4)
+        generate_Msg4(module_idP, CC_id, frameP, subframeP, ra);
+	    else if (ra->state == WAITMSG4ACK)
+        check_Msg4_retransmission(module_idP, CC_id, frameP, subframeP, ra);
+
+	}			// for i=0 .. N_RA_PROC-1
+    }				// CC_id
+
+    stop_meas(&mac->schedule_ra);
 }
