@@ -29,9 +29,10 @@
  050201 060201 070201
 	</TestCaseRequestedList>
 	<!-- 20MHz is not stable enough to be run -->
-	<TestCaseExclusionList>
+	<!--
  030124 040301 040521 040622 040621 040623 040662 040661 040663 040401 040201 030201
-	</TestCaseExclusionList>
+	-->
+	<TestCaseExclusionList></TestCaseExclusionList>
 
 	<testCase id="010101">
 		<class>Build_eNB</class>
@@ -41,7 +42,7 @@
 
 	<testCase id="030104">
 		<class>Initialize_eNB</class>
-		<desc>Initialize eNB (FDD/Band40/5MHz)</desc>
+		<desc>Initialize eNB (TDD/Band40/5MHz)</desc>
 		<Initialize_eNB_args>-O ci-scripts/conf_files/enb.band40.tm1.25PRB.FairScheduler.usrpb210.conf --codingw --fepw</Initialize_eNB_args>
 	</testCase>
 	
