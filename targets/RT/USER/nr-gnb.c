@@ -254,7 +254,6 @@ static void* gNB_L1_thread_tx(void* param) {
  
   thread_top_init(thread_name,1,870000L,1000000L,1000000L);
 
-  // This tells L1_thread (RX) that L1_thread_tx is ready
   pthread_mutex_lock(&L1_proc_tx->mutex);
   L1_proc_tx->instance_cnt++;
   pthread_mutex_unlock(&L1_proc_tx->mutex);
