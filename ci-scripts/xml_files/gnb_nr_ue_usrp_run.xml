@@ -24,8 +24,9 @@
         <htmlTabRef>run-OAI-gNB-NR-UE-USRP</htmlTabRef>
         <htmlTabName>run OAI gNB and OAI NR UE USRP</htmlTabName>
         <htmlTabIcon>tasks</htmlTabIcon>	
+	<repeatCount>4</repeatCount>
 	<TestCaseRequestedList>
-090101
+090101 000001 090102 000002 090108 090109
 	</TestCaseRequestedList>
 	<TestCaseExclusionList></TestCaseExclusionList>
 	
