@@ -19,12 +19,12 @@
  *      contact@openairinterface.org
  */
 
-/*! \file rrc_eNB_GTPV1U.h
- * \brief rrc GTPV1U procedures for eNB
- * \author Lionel GAUTHIER
+/*! \file rrc_gNB_GTPV1U.h
+ * \brief rrc GTPV1U procedures for gNB
+ * \author Lionel GAUTHIER, Panos MATZAKOS
  * \version 1.0
  * \company Eurecom
- * \email: lionel.gauthier@eurecom.fr
+ * \email: lionel.gauthier@eurecom.fr, panagiotis.matzakos@eurecom.fr
  */
 
 #ifndef RRC_GNB_GTPV1U_H_
