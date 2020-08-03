@@ -29,8 +29,8 @@
  030000
  040000
  000001
- 070000
  070001
+ 070000
 	</TestCaseRequestedList>
 	<TestCaseExclusionList>
 	</TestCaseExclusionList>
@@ -68,7 +68,7 @@
 
 	<testCase id="070001">
 		<class>Terminate_eNB</class>
-		<desc>Terminate eNB</desc>
+		<desc>Terminate gNB</desc>
 		<eNB_instance>1</eNB_instance>
 		<eNB_serverId>1</eNB_serverId>
 	</testCase>
