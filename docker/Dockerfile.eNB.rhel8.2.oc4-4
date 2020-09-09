@@ -21,7 +21,7 @@
 #---------------------------------------------------------------------
 #
 # Dockerfile for the Open-Air-Interface BUILD service
-#   Valid for RHEL7 in the OpenShift context (v4.4)
+#   Valid for RHEL8 in the OpenShift context (v4.4)
 #
 #---------------------------------------------------------------------
 
