@@ -23,5 +23,9 @@
 #define F1AP_LIB_INCLUDES_H_
 
 #include "F1AP_F1AP-PDU.h"
+#include "F1AP_InitialULRRCMessageTransfer.h"
+#include "F1AP_InitiatingMessage.h"
+#include "F1AP_NRCellIdentity.h"
+#include "F1AP_ProtocolIE-Field.h"
 
 #endif /* F1AP_LIB_INCLUDES_H_ */
