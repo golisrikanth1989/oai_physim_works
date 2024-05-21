@@ -27,5 +27,15 @@
 #include "F1AP_InitiatingMessage.h"
 #include "F1AP_NRCellIdentity.h"
 #include "F1AP_ProtocolIE-Field.h"
+#include "F1AP_ServedPLMNs-Item.h"
+#include "F1AP_ProtocolExtensionContainer.h"
+#include "F1AP_ProtocolExtensionField.h"
+#include "F1AP_ProtocolIE-Field.h"
+#include "F1AP_SliceSupportItem.h"
+#include "F1AP_NR-Mode-Info.h"
+#include "F1AP_GNB-DU-System-Information.h"
+#include "F1AP_FDD-Info.h"
+#include "F1AP_TDD-Info.h"
+#include "F1AP_FreqBandNrItem.h"
 
 #endif /* F1AP_LIB_INCLUDES_H_ */
