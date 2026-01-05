@@ -19,17 +19,6 @@
  *      contact@openairinterface.org
  */
 
-/*!\file PHY/CODING/nrPolar_tools/nr_polar_kronecker_power_matrices.c
- * \brief
- * \author Turker Yilmaz
- * \date 2018
- * \version 0.1
- * \company EURECOM
- * \email turker.yilmaz@eurecom.fr
- * \note
- * \warning
- */
-
 #include "PHY/CODING/nrPolar_tools/nr_polar_defs.h"
 
 static const uint8_t(*(G_N_1[])) = {(uint8_t[]){1, 0}, (uint8_t[]){1, 1}};
