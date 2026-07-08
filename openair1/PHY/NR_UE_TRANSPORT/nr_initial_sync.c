@@ -144,6 +144,184 @@ static void compensate_freq_offset(c16_t **x, const NR_DL_FRAME_PARMS *fp, const
   }
 }
 
+/* -------------------------------------------------------------------------
+ * Stage 1 - coarse CFO estimation via PSS grid search
+ *
+ * Sweeps a frequency grid over +/-searchBW/2 in SCS/2 steps:
+ *
+ *   F = { -searchBW/2, -searchBW/2 + SCS/2, ..., 0, ..., +searchBW/2 }
+ *
+ * For each candidate deltaf in F and each Nid2 in {0,1,2}, the received
+ * waveform is de-rotated by e^{-j*2*pi*deltaf*t} and cross-correlated
+ * against the corresponding time-domain PSS sequence (same sliding
+ * correlation used by pss_search_time_nr()). The coarse CFO estimate and
+ * detected Nid2 are the joint argmax of the resulting 2-D peak search:
+ *
+ *   (deltaf_coarse, Nid2_hat) = argmax_{deltaf in F, Nid2} P(deltaf, Nid2)
+ *
+ * Default searchBW = 6*SCS (+/-3*SCS), e.g. +/-45 kHz at 15 kHz SCS,
+ * which covers a LEO Doppler of up to ~+/-19.3 kHz.
+ * ------------------------------------------------------------------------- */
+#define NR_CFO_COARSE_DEFAULT_SEARCH_BW_IN_SCS (6.0) // total grid width, in units of SCS
+#define NR_CFO_COARSE_STEP_IN_SCS (0.5) // grid resolution (SCS/2), in units of SCS
+
+// Sliding correlation of one de-rotated candidate against one PSS reference; returns
+// the peak correlation power (summed over antennas), its sample position, and the
+// average correlation power over the search window (mirrors pss_search_time_nr()).
+static int64_t nr_pss_corr_peak_rotated(const c16_t *rot_buf[],
+                                        const NR_DL_FRAME_PARMS *frame_parms,
+                                        const c16_t *pssRef,
+                                        int search_length,
+                                        int shift,
+                                        int *peak_pos,
+                                        int64_t *avg_value)
+{
+  int64_t peak_value = 0;
+  int64_t sum = 0;
+  int count = 0;
+  int pos = 0;
+  for (int n = 0; n < search_length; n += 4) {
+    int64_t pss_corr_ue = 0;
+    for (int ar = 0; ar < frame_parms->nb_antennas_rx; ar++) {
+      const c32_t result = dot_product(pssRef, &rot_buf[ar][n], frame_parms->ofdm_symbol_size, shift);
+      const c64_t r64 = {.r = result.r, .i = result.i};
+      pss_corr_ue += squaredMod(r64);
+    }
+    sum += pss_corr_ue;
+    count++;
+    if (pss_corr_ue > peak_value) {
+      peak_value = pss_corr_ue;
+      pos = n;
+    }
+  }
+  *peak_pos = pos;
+  *avg_value = sum / count;
+  return peak_value;
+}
+
+/*
+ * Stage-1 coarse CFO estimator: brute-force PSS grid search.
+ *
+ * rxdata          : per-antenna raw IQ samples (same buffer as pss_synchro_nr())
+ * frame_parms     : UE frame parameters (gives SCS, ofdm_symbol_size, nb_antennas_rx, ...)
+ * pssTime         : local time-domain PSS references for Nid2 = 0,1,2
+ * is              : selects which frame buffer half to search (see samples_per_frame offset below)
+ * target_nid_cell : -1 for blind search over all 3 Nid2, else restrict to GET_NID2(target_nid_cell)
+ * search_start    : first sample (within the selected buffer half) to search
+ * search_length   : number of samples to slide the correlation window over
+ * search_bw_scs   : total grid width in units of SCS (<= 0 selects the 6*SCS default)
+ * nid2_out        : [out] detected Nid2 (0,1,2), or -1 if nothing found
+ * cfo_coarse_hz   : [out] coarse CFO estimate, in Hz
+ * peak_position_out : [out] sample position of the strongest correlation peak
+ * peak_value_out  : [out] correlation power at the peak (for dB_fixed64())
+ * avg_value_out   : [out] average correlation power over the search window (for dB_fixed64())
+ *
+ * Returns 0 on success, -1 if no valid peak was found.
+ */
+static int nr_cfo_coarse_search(const c16_t **rxdata,
+                                const NR_DL_FRAME_PARMS *frame_parms,
+                                const c16_t pssTime[NUMBER_PSS_SEQUENCE][frame_parms->ofdm_symbol_size],
+                                int is,
+                                int target_nid_cell,
+                                int search_start,
+                                int search_length,
+                                double search_bw_scs,
+                                int *nid2_out,
+                                double *cfo_coarse_hz,
+                                int *peak_position_out,
+                                int64_t *peak_value_out,
+                                int64_t *avg_value_out)
+{
+  const double scs = (double)frame_parms->subcarrier_spacing;
+  const double bw_scs = (search_bw_scs > 0.0) ? search_bw_scs : NR_CFO_COARSE_DEFAULT_SEARCH_BW_IN_SCS;
+  const double step_hz = scs * NR_CFO_COARSE_STEP_IN_SCS; // deltaf/2 grid spacing
+  const double half_bw_hz = (bw_scs * scs) / 2.0; // +/- searchBW/2
+  const int n_grid = (int)lround((2.0 * half_bw_hz) / step_hz) + 1; // number of candidate offsets
+
+  const double s_time = 1.0 / (1.0e3 * frame_parms->samples_per_subframe); // sampling period (s)
+  const int ofdm_symbol_size = frame_parms->ofdm_symbol_size;
+  const int nb_ant = frame_parms->nb_antennas_rx;
+  const int win_len = search_length + ofdm_symbol_size; // extra symbol so the sliding correlation can reach the peak
+
+  int pss_index_start, pss_index_end;
+  if (target_nid_cell != -1) {
+    pss_index_start = GET_NID2(target_nid_cell);
+    pss_index_end = pss_index_start + 1;
+  } else {
+    pss_index_start = 0;
+    pss_index_end = NUMBER_PSS_SEQUENCE;
+  }
+
+  // Per-Nid2 normalization shift, matching pss_search_time_nr()
+  int shift[NUMBER_PSS_SEQUENCE];
+  for (int nid2 = pss_index_start; nid2 < pss_index_end; nid2++) {
+    int maxval = 0;
+    for (int i = 0; i < ofdm_symbol_size; i++) {
+      maxval = max(maxval, abs(pssTime[nid2][i].r));
+      maxval = max(maxval, abs(pssTime[nid2][i].i));
+    }
+    shift[nid2] = log2_approx(maxval);
+  }
+
+  c16_t *rot_buf[nb_ant];
+  for (int ar = 0; ar < nb_ant; ar++)
+    rot_buf[ar] = malloc16(sizeof(c16_t) * win_len);
+
+  int64_t best_peak = -1;
+  int64_t best_avg = 0;
+  double best_deltaf = 0.0;
+  int best_nid2 = -1;
+  int best_pos = 0;
+
+  for (int k = 0; k < n_grid; k++) {
+    const double delta_f = -half_bw_hz + k * step_hz; // candidate CFO (Hz)
+    const double off_angle = -2 * M_PI * s_time * delta_f; // phase increment per sample
+
+    // De-rotate the search window for this candidate frequency, all antennas
+    for (int ar = 0; ar < nb_ant; ar++) {
+      for (int n = 0; n < win_len; n++) {
+        const int abs_n = search_start + n + is * frame_parms->samples_per_frame;
+        const double re = rxdata[ar][abs_n].r;
+        const double im = rxdata[ar][abs_n].i;
+        const double ang = abs_n * off_angle;
+        const double c = cos(ang), s = sin(ang);
+        rot_buf[ar][n].r = (int16_t)lround(re * c - im * s);
+        rot_buf[ar][n].i = (int16_t)lround(re * s + im * c);
+      }
+    }
+
+    for (int nid2 = pss_index_start; nid2 < pss_index_end; nid2++) {
+      int pos = 0;
+      int64_t avg = 0;
+      const int64_t peak_value = nr_pss_corr_peak_rotated((const c16_t **)rot_buf,
+                                                          frame_parms,
+                                                          pssTime[nid2],
+                                                          search_length,
+                                                          shift[nid2],
+                                                          &pos,
+                                                          &avg);
+
+      if (peak_value > best_peak) {
+        best_peak = peak_value;
+        best_avg = avg;
+        best_deltaf = delta_f;
+        best_nid2 = nid2;
+        best_pos = pos;
+      }
+    }
+  }
+
+  for (int ar = 0; ar < nb_ant; ar++)
+    free(rot_buf[ar]);
+
+  *nid2_out = best_nid2;
+  *cfo_coarse_hz = best_deltaf;
+  *peak_position_out = best_pos;
+  *peak_value_out = (best_nid2 >= 0) ? best_peak : 0;
+  *avg_value_out = best_avg;
+  return (best_nid2 >= 0) ? 0 : -1;
+}
+
 /*
  * Common SSB search function used by both initial sync and neighbor cell search
  */
@@ -159,16 +337,49 @@ bool nr_search_ssb_common(nr_ssb_search_params_t *params)
   int freq_offset_pss = 0;
   int pss_peak = 0;
   int pss_avg = 0;
-  const int sync_pos = pss_synchro_nr((const c16_t **)params->rxdata,
-                                      fp,
-                                      pssTime,
-                                      params->search_frame_id,
-                                      params->fo_flag,
-                                      params->target_nid_cell,
-                                      &nid2,
-                                      &freq_offset_pss,
-                                      &pss_peak,
-                                      &pss_avg);
+  int sync_pos;
+
+  if (params->cfo_grid_search) {
+    // Alternate path: brute-force PSS grid search over a wide CFO range (Stage 1
+    // coarse estimator). Opt-in for high-Doppler / NTN scenarios where the
+    // single-pass pss_synchro_nr() correlation may not converge; it is much more
+    // expensive than pss_synchro_nr() since it repeats the correlation for every
+    // candidate frequency offset in the grid.
+    const int search_start = 0;
+    const int search_length =
+        (params->search_frame_id == 0) ? fp->samples_per_frame + (2 * fp->ofdm_symbol_size) : fp->samples_per_frame;
+    double cfo_coarse_hz = 0.0;
+    int64_t peak_value = 0, avg_value = 0;
+    const int ret = nr_cfo_coarse_search((const c16_t **)params->rxdata,
+                                         fp,
+                                         pssTime,
+                                         params->search_frame_id,
+                                         params->target_nid_cell,
+                                         search_start,
+                                         search_length,
+                                         params->cfo_grid_search_bw_scs,
+                                         &nid2,
+                                         &cfo_coarse_hz,
+                                         &sync_pos,
+                                         &peak_value,
+                                         &avg_value);
+    if (ret != 0)
+      sync_pos = -1;
+    freq_offset_pss = (int)lround(cfo_coarse_hz);
+    pss_peak = dB_fixed64(peak_value);
+    pss_avg = dB_fixed64(avg_value);
+  } else {
+    sync_pos = pss_synchro_nr((const c16_t **)params->rxdata,
+                              fp,
+                              pssTime,
+                              params->search_frame_id,
+                              params->fo_flag,
+                              params->target_nid_cell,
+                              &nid2,
+                              &freq_offset_pss,
+                              &pss_peak,
+                              &pss_avg);
+  }
 
   if (params->pss_peak)
     *params->pss_peak = pss_peak;
@@ -178,8 +389,11 @@ bool nr_search_ssb_common(nr_ssb_search_params_t *params)
     *params->freq_offset_pss = freq_offset_pss;
 
   if (sync_pos < fp->nb_prefix_samples || nid2 < 0) {
+    if (params->pss_detected) *params->pss_detected = false;
+    if (params->sss_detected) *params->sss_detected = false;
     return false;
   }
+  if (params->pss_detected) *params->pss_detected = true;
 
   const int ssb_offset = sync_pos - fp->nb_prefix_samples;
   if (params->ssb_offset)
@@ -237,6 +451,8 @@ bool nr_search_ssb_common(nr_ssb_search_params_t *params)
   if (params->freq_offset_sss)
     *params->freq_offset_sss = freq_offset_sss;
 
+  if (params->sss_detected) *params->sss_detected = (sss_detected && detected_nid_cell >= 0);
+
   if (!sss_detected || detected_nid_cell < 0) {
     return false;
   }
@@ -282,6 +498,9 @@ void nr_scan_ssb(void *arg)
 
   // initial sync performed on two successive frames, if pbch passes on first frame, no need to process second frame
   // only one frame is used for simulation tools
+  ssbInfo->pssDetected = false;
+  ssbInfo->sssDetected = false;
+
   for (int frame_id = 0; frame_id < ssbInfo->nFrames && !ssbInfo->syncRes.cell_detected; frame_id++) {
     if (ssbInfo->freqOffset)
       compensate_freq_offset(rxdata, fp, ssbInfo->freqOffset, frame_id);
@@ -303,6 +522,8 @@ void nr_scan_ssb(void *arg)
         .apply_freq_offset = ssbInfo->foFlag,
         .search_frame_id = frame_id,
         .fo_flag = ssbInfo->foFlag,
+        .cfo_grid_search = get_nrUE_params()->cfo_grid_search,
+        .cfo_grid_search_bw_scs = get_nrUE_params()->cfo_grid_search_bw_scs,
         .rxdataF = rxdataF,
         .pssTime = pssTime,
         .detected_nid_cell = &detected_nid_cell,
@@ -313,6 +534,8 @@ void nr_scan_ssb(void *arg)
         .sss_phase = &sss_phase,
         .pss_peak = &ssbInfo->pssCorrPeakPower,
         .pss_avg = &ssbInfo->pssCorrAvgPower,
+        .pss_detected = &ssbInfo->pssDetected,
+        .sss_detected = &ssbInfo->sssDetected,
     };
 
     ssbInfo->syncRes.frame_id = frame_id;
@@ -525,8 +748,14 @@ nr_initial_sync_t nr_initial_sync(UE_nr_rxtx_proc_t *proc,
     LOG_A(PHY, "Initial sync successful, PCI: %d\n", fp->Nid_cell);
   }
   //  exit_fun("debug exit");
-  if (res)
-    return res->syncRes;
-  else
+  if (res) {
+    nr_initial_sync_t result = res->syncRes;
+    result.pss_detected  = res->pssDetected;
+    result.sss_detected  = res->sssDetected;
+    result.pss_peak_db   = res->pssCorrPeakPower;
+    result.pss_avg_db    = res->pssCorrAvgPower;
+    result.pbch_result   = res->pbchResult;
+    return result;
+  } else
     return (nr_initial_sync_t){.cell_detected = false};
 }

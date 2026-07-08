@@ -26,6 +26,8 @@ extern uint16_t ue_id_g;
 #define  CONFIG_HLP_FREQ_SYNC_P            "coefficient for Proportional part of continuous frequency offset compensation PI controller\n"
 #define  CONFIG_HLP_FREQ_SYNC_I            "coefficient for Integrating part of continuous frequency offset compensation PI controller\n"
 #define  CONFIG_HLP_CONT_FO_COMP           "Enable continuous frequency offset (FO) estimation and (pre-)compensation and specify main FO source (1 = local oscillator, 2 = Doppler shift, 3 = Don't consider residual DL FO in UL FO pre-compensation)\n"
+#define  CONFIG_HLP_CFO_GRID_SEARCH        "Enable coarse CFO estimation via a PSS grid search during initial sync, instead of the single-pass PSS correlation (useful for large Doppler, e.g. LEO NTN)\n"
+#define  CONFIG_HLP_CFO_GRID_SEARCH_BW     "Total width of the CFO grid search, in units of subcarrier spacing (default 6, i.e. +/-3xSCS)\n"
 #define  CONFIG_HLP_AGC                    "Rx Gain control used for UE\n"
 #define  CONFIG_HLP_NUM_UL_ACTORS          "Number of UL actors to use. Set to 0 to disable UL actor framework and do processing inline\n"
 #define  CONFIG_HLP_NUM_DL_ACTORS          "Number of DL actors to use. Set to 0 to disable DL actor framework and do processing inline\n"
@@ -75,6 +77,8 @@ extern uint16_t ue_id_g;
   {"freq-sync-P",                  CONFIG_HLP_FREQ_SYNC_P,     0,               .dblptr=&(nrUE_params.freq_sync_P),          .defdblval=0.01,   TYPE_DOUBLE,   0}, \
   {"freq-sync-I",                  CONFIG_HLP_FREQ_SYNC_I,     0,               .dblptr=&(nrUE_params.freq_sync_I),          .defdblval=0.001,  TYPE_DOUBLE,   0}, \
   {"cont-fo-comp",                 CONFIG_HLP_CONT_FO_COMP,    0,               .iptr=&(nrUE_params.cont_fo_comp),           .defintval=0,      TYPE_INT,      0}, \
+  {"cfo-grid-search",              CONFIG_HLP_CFO_GRID_SEARCH, PARAMFLAG_BOOL,  .iptr=&(nrUE_params.cfo_grid_search),        .defintval=0,      TYPE_INT,      0}, \
+  {"cfo-grid-search-bw",           CONFIG_HLP_CFO_GRID_SEARCH_BW, 0,            .dblptr=&(nrUE_params.cfo_grid_search_bw_scs), .defdblval=6.0,  TYPE_DOUBLE,   0}, \
   {"agc",                          CONFIG_HLP_AGC,             PARAMFLAG_BOOL,  .iptr=&(nrUE_params.agc),                    .defintval=0,      TYPE_INT,      0}, \
   {"num-ul-actors",                CONFIG_HLP_NUM_UL_ACTORS,   0,               .iptr=&nrUE_params.num_ul_actors,            .defintval=2,      TYPE_INT,      0}, \
   {"num-dl-actors",                CONFIG_HLP_NUM_DL_ACTORS,  0,                .iptr=&nrUE_params.num_dl_actors,            .defintval=4,      TYPE_INT,      0}, \
@@ -106,6 +110,8 @@ typedef struct {
   double freq_sync_P;
   double freq_sync_I;
   int cont_fo_comp;
+  int cfo_grid_search;
+  double cfo_grid_search_bw_scs;
   int agc;
   char *usrp_args;
   char *tx_subdev;

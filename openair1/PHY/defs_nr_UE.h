@@ -461,6 +461,12 @@ typedef struct {
   bool cell_detected;
   int rx_offset;
   int frame_id;
+  /* per-stage detection flags for simulation performance metrics */
+  bool pss_detected;   /* PSS timing correlation peak found */
+  bool sss_detected;   /* SSS sequence matched → PCI confirmed */
+  int  pss_peak_db;    /* PSS corr peak power (dB) */
+  int  pss_avg_db;     /* PSS corr average power (dB) */
+  fapiPbch_t pbch_result; /* decoded PBCH payload (valid when cell_detected) */
 } nr_initial_sync_t;
 
 typedef struct {
@@ -483,6 +489,8 @@ typedef struct {
   int pssCorrAvgPower;
   int adjust_rxgain;
   task_ans_t *ans;
+  bool pssDetected; /* set by nr_search_ssb_common */
+  bool sssDetected; /* set by nr_search_ssb_common */
 } nr_ue_ssb_scan_t;
 
 // Common SSB search parameters - used by both initial sync and neighbor cell search
@@ -496,6 +504,8 @@ typedef struct {
   bool apply_freq_offset; // whether to compensate frequency offset
   int search_frame_id; // Frame index to search (0, 1, 2...) within rxdata buffer
   bool fo_flag; // frequency offset estimation flag for pss_synchro_nr()
+  bool cfo_grid_search; // use nr_cfo_coarse_search() PSS grid search instead of pss_synchro_nr() (e.g. high-Doppler/NTN)
+  double cfo_grid_search_bw_scs; // total CFO search grid width in units of SCS (<= 0 selects the default)
   void *rxdataF; // Pre-allocated rxdataF buffer
   void *pssTime; // Pre-generated PSS time sequences
   // Output parameters
@@ -507,6 +517,8 @@ typedef struct {
   uint8_t *sss_phase; // SSS phase
   int *pss_peak; // PSS correlation peak power
   int *pss_avg; // PSS correlation average power
+  bool *pss_detected; // set to true when PSS timing lock found
+  bool *sss_detected; // set to true when SSS sequence matched
 } nr_ssb_search_params_t;
 
 typedef struct nr_phy_data_tx_s {
