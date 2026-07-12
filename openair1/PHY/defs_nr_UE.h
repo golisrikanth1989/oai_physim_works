@@ -505,7 +505,7 @@ typedef struct {
   int search_frame_id; // Frame index to search (0, 1, 2...) within rxdata buffer
   bool fo_flag; // frequency offset estimation flag for pss_synchro_nr()
   bool cfo_grid_search; // use nr_cfo_coarse_search() PSS grid search instead of pss_synchro_nr() (e.g. high-Doppler/NTN)
-  double cfo_grid_search_bw_scs; // total CFO search grid width in units of SCS (<= 0 selects the default)
+  int cfo_grid_search_bw_scs; // total CFO search grid width in units of SCS (<= 0 selects the default)
   void *rxdataF; // Pre-allocated rxdataF buffer
   void *pssTime; // Pre-generated PSS time sequences
   // Output parameters

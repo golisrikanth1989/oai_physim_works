@@ -78,7 +78,7 @@ extern uint16_t ue_id_g;
   {"freq-sync-I",                  CONFIG_HLP_FREQ_SYNC_I,     0,               .dblptr=&(nrUE_params.freq_sync_I),          .defdblval=0.001,  TYPE_DOUBLE,   0}, \
   {"cont-fo-comp",                 CONFIG_HLP_CONT_FO_COMP,    0,               .iptr=&(nrUE_params.cont_fo_comp),           .defintval=0,      TYPE_INT,      0}, \
   {"cfo-grid-search",              CONFIG_HLP_CFO_GRID_SEARCH, PARAMFLAG_BOOL,  .iptr=&(nrUE_params.cfo_grid_search),        .defintval=0,      TYPE_INT,      0}, \
-  {"cfo-grid-search-bw",           CONFIG_HLP_CFO_GRID_SEARCH_BW, 0,            .dblptr=&(nrUE_params.cfo_grid_search_bw_scs), .defdblval=6.0,  TYPE_DOUBLE,   0}, \
+  {"cfo-grid-search-bw",           CONFIG_HLP_CFO_GRID_SEARCH_BW, 0,            .iptr=&(nrUE_params.cfo_grid_search_bw_scs), .defintval=6,      TYPE_INT,      0}, \
   {"agc",                          CONFIG_HLP_AGC,             PARAMFLAG_BOOL,  .iptr=&(nrUE_params.agc),                    .defintval=0,      TYPE_INT,      0}, \
   {"num-ul-actors",                CONFIG_HLP_NUM_UL_ACTORS,   0,               .iptr=&nrUE_params.num_ul_actors,            .defintval=2,      TYPE_INT,      0}, \
   {"num-dl-actors",                CONFIG_HLP_NUM_DL_ACTORS,  0,                .iptr=&nrUE_params.num_dl_actors,            .defintval=4,      TYPE_INT,      0}, \
@@ -111,7 +111,7 @@ typedef struct {
   double freq_sync_I;
   int cont_fo_comp;
   int cfo_grid_search;
-  double cfo_grid_search_bw_scs;
+  int cfo_grid_search_bw_scs;
   int agc;
   char *usrp_args;
   char *tx_subdev;

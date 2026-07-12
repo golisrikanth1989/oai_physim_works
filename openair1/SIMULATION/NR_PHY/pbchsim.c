@@ -24,6 +24,7 @@
 #include "PHY/NR_TRANSPORT/nr_transport_proto.h"
 #include "PHY/NR_UE_TRANSPORT/nr_transport_proto_ue.h"
 #include "PHY/NR_UE_ESTIMATION/nr_estimation.h"
+#include "PHY/nr_phy_common/inc/nr_phy_common.h"
 #include "PHY/phy_vars.h"
 #include "SCHED_NR/sched_nr.h"
 #include "openair1/SIMULATION/TOOLS/sim.h"
@@ -108,27 +109,22 @@ typedef struct {
 } sweep_row_t;
 
 /*
- * Frequency rotation (compensation) using recursive phasor.
- * Equivalent to multiplying by e^(-j·2π·offset_hz·n/fs) for n = 0..n_samp-1.
- * Uses one complex multiply per sample instead of two trig calls.
+ * Frequency rotation (compensation): multiplies by e^(-j·2π·offset_hz·n/fs)
+ * for n = 0..n_samp-1, in fixed point via nr_fo_compensation()
+ * (Q14 sin/cos LUT + SIMD complex multiply, in place).
+ * Done in symbol-sized slices: nr_fo_compensation() re-seeds its chunked
+ * recursive phasor from the absolute sample index at each call, which keeps
+ * the Q14 LUT quantization drift bounded to one symbol instead of
+ * accumulating over the whole frame.
  */
 static void apply_freq_rotation(c16_t **x, const NR_DL_FRAME_PARMS *fp,
                                  double offset_hz, int n_samp)
 {
-  double fs       = fp->samples_per_subframe * 1000.0;
-  double angle    = -2.0 * M_PI * offset_hz / fs;
-  double re_rot   = cos(angle), im_rot = sin(angle);
-  double re_acc   = 1.0,        im_acc = 0.0;
-
-  for (int n = 0; n < n_samp; n++) {
-    for (int ar = 0; ar < fp->nb_antennas_rx; ar++) {
-      double re = x[ar][n].r, im = x[ar][n].i;
-      x[ar][n].r = (short)round(re * re_acc - im * im_acc);
-      x[ar][n].i = (short)round(re * im_acc + im * re_acc);
+  for (int ar = 0; ar < fp->nb_antennas_rx; ar++) {
+    for (int off = 0; off < n_samp; off += fp->ofdm_symbol_size) {
+      const int len = min(fp->ofdm_symbol_size, n_samp - off);
+      nr_fo_compensation(offset_hz, fp->samples_per_subframe, off, &x[ar][off], &x[ar][off], len);
     }
-    double tmp = re_acc * re_rot - im_acc * im_rot;
-    im_acc     = re_acc * im_rot + im_acc * re_rot;
-    re_acc     = tmp;
   }
 }
 
@@ -155,18 +151,16 @@ static double estimate_cfo_cp_nr(const c16_t **rxdata,
     int N_cp  = (s == 0) ? fp->nb_prefix_samples0 : fp->nb_prefix_samples;
     int N_fft = fp->ofdm_symbol_size;
 
-    /* conjugate(CP[n]) × tail[n],  tail starts at offset N_fft from symbol start */
-    double re = 0.0, im = 0.0;
-    for (int n = 0; n < N_cp; n++) {
-      double cp_r   = rxdata[0][sample_idx + n].r;
-      double cp_i   = rxdata[0][sample_idx + n].i;
-      double tail_r = rxdata[0][sample_idx + N_fft + n].r;
-      double tail_i = rxdata[0][sample_idx + N_fft + n].i;
-      re += cp_r * tail_r + cp_i * tail_i;
-      im += cp_r * tail_i - cp_i * tail_r;
-    }
-    if (re != 0.0 || im != 0.0) {
-      phase_accum += atan2(im, re);
+    /* sum of conjugate(CP[n]) × tail[n] in fixed point, tail starts at offset
+     * N_fft from symbol start; only the angle of the sum is used, so the
+     * per-product normalization shift does not affect the estimate. The shift
+     * (dot_product applies it to each product before accumulating) is sized so
+     * the int32 accumulator cannot saturate even with full-scale samples:
+     * per product < 2^31, and 2^(log2_approx(N_cp)+1) > N_cp. */
+    const c32_t corr =
+        dot_product(&rxdata[0][sample_idx], &rxdata[0][sample_idx + N_fft], N_cp, log2_approx(N_cp) + 1);
+    if (corr.r != 0 || corr.i != 0) {
+      phase_accum += atan2(corr.i, corr.r);
       count++;
     }
     sample_idx += N_cp + N_fft;
@@ -386,7 +380,7 @@ int main(int argc, char **argv)
       break;
 
     case 'W':
-      nrUE_params.cfo_grid_search_bw_scs = atof(optarg);
+      nrUE_params.cfo_grid_search_bw_scs = atoi(optarg);
       break;
 
     /*
@@ -530,6 +524,8 @@ int main(int argc, char **argv)
 
   logInit();
   set_glog(loglvl);
+  /* initialize the sin/cos LUT used by nr_fo_compensation() */
+  InitSinLUT();
 
   if (snr1set==0)
     snr1 = snr0+10;
@@ -1079,7 +1075,7 @@ int main(int argc, char **argv)
     if (run_initial_sync)
       printf("  PSS estimator:    %s%s\n",
              nrUE_params.cfo_grid_search ? "coarse CFO grid search (Stage 1)" : "single-pass PSS correlation",
-             nrUE_params.cfo_grid_search ? (nrUE_params.cfo_grid_search_bw_scs > 0.0 ? "" : " [+/-3xSCS default]") : "");
+             nrUE_params.cfo_grid_search ? (nrUE_params.cfo_grid_search_bw_scs > 0 ? "" : " [+/-3xSCS default]") : "");
     if (doppler_hz != 0.0)
       printf("  Doppler step:     %.4f Hz/SSB  (total ramp %.2f Hz over %d trials)\n",
              doppler_hz, doppler_hz * (n_trials - 1), n_trials);
