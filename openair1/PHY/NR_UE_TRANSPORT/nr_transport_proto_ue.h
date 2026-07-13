@@ -224,6 +224,24 @@ nr_initial_sync_t nr_initial_sync(UE_nr_rxtx_proc_t *proc,
 bool nr_search_ssb_common(nr_ssb_search_params_t *params);
 
 /*!
+  \brief Runs both PSS-based coarse CFO estimators (single-pass pss_synchro_nr() and the
+         nr_cfo_coarse_search() grid search) on the same rxdata, for side-by-side comparison.
+         Purely informational: does not affect any sync/detection decision.
+*/
+void nr_cfo_estimator_compare(const c16_t **rxdata,
+                              const NR_DL_FRAME_PARMS *frame_parms,
+                              int search_frame_id,
+                              int ssb_start_subcarrier,
+                              int cfo_grid_search_bw_scs,
+                              int cfo_grid_search_step_div,
+                              int *nid2_plain,
+                              double *cfo_plain_hz,
+                              bool *plain_detected,
+                              int *nid2_grid,
+                              double *cfo_grid_hz,
+                              bool *grid_detected);
+
+/*!
   \brief This function gets the carrier frequencies either from FP or command-line-set global variables, depending on the
   availability of the latter
   @param ue

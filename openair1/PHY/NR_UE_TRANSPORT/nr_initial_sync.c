@@ -148,9 +148,9 @@ static void compensate_freq_offset(c16_t **x, const NR_DL_FRAME_PARMS *fp, const
 /* -------------------------------------------------------------------------
  * Stage 1 - coarse CFO estimation via PSS grid search
  *
- * Sweeps a frequency grid over +/-searchBW/2 in SCS/2 steps:
+ * Sweeps a frequency grid over +/-searchBW/2 in SCS/step_div steps:
  *
- *   F = { -searchBW/2, -searchBW/2 + SCS/2, ..., 0, ..., +searchBW/2 }
+ *   F = { -searchBW/2, -searchBW/2 + SCS/step_div, ..., 0, ..., +searchBW/2 }
  *
  * For each candidate deltaf in F and each Nid2 in {0,1,2}, the received
  * waveform is de-rotated by e^{-j*2*pi*deltaf*t} and cross-correlated
@@ -161,12 +161,15 @@ static void compensate_freq_offset(c16_t **x, const NR_DL_FRAME_PARMS *fp, const
  *   (deltaf_coarse, Nid2_hat) = argmax_{deltaf in F, Nid2} P(deltaf, Nid2)
  *
  * Default searchBW = 6*SCS (+/-3*SCS), e.g. +/-45 kHz at 15 kHz SCS,
- * which covers a LEO Doppler of up to ~+/-19.3 kHz.
+ * which covers a LEO Doppler of up to ~+/-19.3 kHz. Default step_div = 2
+ * (SCS/2 grid resolution); a larger divisor gives a finer grid at the cost
+ * of more candidate frequencies to search.
  *
  * The de-rotation is done in fixed point with nr_fo_compensation()
  * (Q14 sin/cos LUT + SIMD complex multiply).
  * ------------------------------------------------------------------------- */
-#define NR_CFO_COARSE_DEFAULT_SEARCH_BW_IN_SCS (6) // total grid width, in units of SCS; grid resolution is SCS/2
+#define NR_CFO_COARSE_DEFAULT_SEARCH_BW_IN_SCS (6) // total grid width, in units of SCS
+#define NR_CFO_COARSE_DEFAULT_STEP_DIV (2) // default grid step divisor: step = SCS/2
 
 // Sliding correlation of one de-rotated candidate against one PSS reference; returns
 // the peak correlation power (summed over antennas), its sample position, and the
@@ -214,6 +217,7 @@ static int64_t nr_pss_corr_peak_rotated(const c16_t *rot_buf[],
  * search_start    : first sample (within the selected buffer half) to search
  * search_length   : number of samples to slide the correlation window over
  * search_bw_scs   : total grid width in units of SCS (<= 0 selects the 6*SCS default)
+ * search_step_div : grid step divisor, step = SCS/search_step_div (<= 0 selects the /2 default)
  * nid2_out        : [out] detected Nid2 (0,1,2), or -1 if nothing found
  * cfo_coarse_hz   : [out] coarse CFO estimate, in Hz
  * peak_position_out : [out] sample position of the strongest correlation peak
@@ -232,6 +236,7 @@ static int nr_cfo_coarse_search(const c16_t **rxdata,
                                 int search_start,
                                 int search_length,
                                 int search_bw_scs,
+                                int search_step_div,
                                 int *nid2_out,
                                 int *cfo_coarse_hz,
                                 int *peak_position_out,
@@ -239,8 +244,11 @@ static int nr_cfo_coarse_search(const c16_t **rxdata,
                                 int64_t *avg_value_out)
 {
   const int bw_scs = (search_bw_scs > 0) ? search_bw_scs : NR_CFO_COARSE_DEFAULT_SEARCH_BW_IN_SCS;
-  const int step_hz = frame_parms->subcarrier_spacing / 2; // SCS/2 grid spacing
-  const int n_grid = 2 * bw_scs + 1; // bw_scs steps of SCS/2 on each side of 0
+  const int step_div = (search_step_div > 0) ? search_step_div : NR_CFO_COARSE_DEFAULT_STEP_DIV;
+  const int step_hz = frame_parms->subcarrier_spacing / step_div; // SCS/step_div grid spacing
+  const int half_bw_hz = (bw_scs * frame_parms->subcarrier_spacing) / 2; // +/- searchBW/2
+  const int half_n = half_bw_hz / step_hz; // number of steps on each side of 0
+  const int n_grid = 2 * half_n + 1; // number of candidate offsets
 
   const int ofdm_symbol_size = frame_parms->ofdm_symbol_size;
   const int nb_ant = frame_parms->nb_antennas_rx;
@@ -278,7 +286,7 @@ static int nr_cfo_coarse_search(const c16_t **rxdata,
   int best_pos = 0;
 
   for (int k = 0; k < n_grid; k++) {
-    const int delta_f = (k - bw_scs) * step_hz; // candidate CFO (Hz)
+    const int delta_f = (k - half_n) * step_hz; // candidate CFO (Hz)
 
     // De-rotate the search window for this candidate frequency, all antennas.
     // Done in symbol-sized slices: nr_fo_compensation() re-seeds its chunked
@@ -355,6 +363,75 @@ static int nr_cfo_coarse_search(const c16_t **rxdata,
 }
 
 /*
+ * Runs both PSS-based coarse CFO estimators on the same rxdata for side-by-side
+ * comparison: the existing single-pass half-symbol atan2 estimator
+ * (pss_synchro_nr(), unambiguous range +/-SCS) and the brute-force grid search
+ * (nr_cfo_coarse_search(), range set by cfo_grid_search_bw_scs). Purely
+ * informational: does not affect any sync/detection decision.
+ *
+ * plain_detected / grid_detected: false when the respective estimator's own
+ * peak-strength heuristic considers the PSS not found (estimate may still be
+ * returned, but is likely noise-dominated).
+ */
+void nr_cfo_estimator_compare(const c16_t **rxdata,
+                              const NR_DL_FRAME_PARMS *frame_parms,
+                              int search_frame_id,
+                              int ssb_start_subcarrier,
+                              int cfo_grid_search_bw_scs,
+                              int cfo_grid_search_step_div,
+                              int *nid2_plain,
+                              double *cfo_plain_hz,
+                              bool *plain_detected,
+                              int *nid2_grid,
+                              double *cfo_grid_hz,
+                              bool *grid_detected)
+{
+  __attribute__((aligned(32))) c16_t pssTime[NUMBER_PSS_SEQUENCE][frame_parms->ofdm_symbol_size];
+  for (int nid2 = 0; nid2 < NUMBER_PSS_SEQUENCE; nid2++)
+    generate_pss_nr_time(frame_parms, nid2, ssb_start_subcarrier, pssTime[nid2]);
+
+  // Plain single-pass PSS estimator (existing half-symbol atan2 method)
+  int freq_offset_pss = 0, pss_peak = 0, pss_avg = 0;
+  const int sync_pos = pss_synchro_nr(rxdata,
+                                      frame_parms,
+                                      pssTime,
+                                      search_frame_id,
+                                      true, // force FFO computation for this comparison
+                                      -1, // blind search over all 3 Nid2
+                                      nid2_plain,
+                                      &freq_offset_pss,
+                                      &pss_peak,
+                                      &pss_avg);
+  *cfo_plain_hz = (double)freq_offset_pss;
+  *plain_detected = (sync_pos >= frame_parms->nb_prefix_samples) && (*nid2_plain >= 0);
+
+  // Coarse grid-search estimator, same default search window as nr_search_ssb_common()
+  const int search_start = 0;
+  const int search_length = (search_frame_id == 0) ? frame_parms->samples_per_frame + (2 * frame_parms->ofdm_symbol_size)
+                                                    : frame_parms->samples_per_frame;
+  int peak_position = 0;
+  int64_t peak_value = 0, avg_value = 0;
+  int cfo_grid_hz_int = 0;
+  const int ret = nr_cfo_coarse_search(rxdata,
+                                       frame_parms,
+                                       pssTime,
+                                       search_frame_id,
+                                       true, // fo_flag: force fractional refinement for this comparison
+                                       -1, // blind search over all 3 Nid2
+                                       search_start,
+                                       search_length,
+                                       cfo_grid_search_bw_scs,
+                                       cfo_grid_search_step_div,
+                                       nid2_grid,
+                                       &cfo_grid_hz_int,
+                                       &peak_position,
+                                       &peak_value,
+                                       &avg_value);
+  *cfo_grid_hz = (double)cfo_grid_hz_int;
+  *grid_detected = (ret == 0);
+}
+
+/*
  * Common SSB search function used by both initial sync and neighbor cell search
  */
 bool nr_search_ssb_common(nr_ssb_search_params_t *params)
@@ -391,6 +468,7 @@ bool nr_search_ssb_common(nr_ssb_search_params_t *params)
                                          search_start,
                                          search_length,
                                          params->cfo_grid_search_bw_scs,
+                                         params->cfo_grid_search_step_div,
                                          &nid2,
                                          &cfo_coarse_hz,
                                          &sync_pos,
@@ -557,6 +635,7 @@ void nr_scan_ssb(void *arg)
         .fo_flag = ssbInfo->foFlag,
         .cfo_grid_search = get_nrUE_params()->cfo_grid_search,
         .cfo_grid_search_bw_scs = get_nrUE_params()->cfo_grid_search_bw_scs,
+        .cfo_grid_search_step_div = get_nrUE_params()->cfo_grid_search_step_div,
         .rxdataF = rxdataF,
         .pssTime = pssTime,
         .detected_nid_cell = &detected_nid_cell,

@@ -104,8 +104,10 @@ typedef struct {
   double p_sss;     /* P(SSS detected)   -- is_synchronized=0 path only */
   double p_pbch;    /* P(PBCH CRC pass)  */
   double p_mib;     /* P(MIB payload correct) */
-  double rmse_hz;   /* RMSE of CFO estimate (Hz) */
+  double rmse_hz;   /* RMSE of CFO estimate (Hz), from whichever estimator nr_initial_sync() actually used */
   double rmse_norm; /* RMSE normalized to SCS */
+  double rmse_plain_hz; /* RMSE of the plain single-pass PSS estimator (-G only, else -1) */
+  double rmse_grid_hz;  /* RMSE of the coarse grid-search PSS estimator (-G only, else -1) */
 } sweep_row_t;
 
 /*
@@ -279,7 +281,7 @@ int main(int argc, char **argv)
   }
 
   int c;
-  while ((c = getopt(argc, argv, "--:O:c:d:E:F:g:GhIj:L:m:M:n:N:o:P:R:s:S:t:W:x:y:z:")) != -1) {
+  while ((c = getopt(argc, argv, "--:O:c:d:E:F:g:GhIj:L:m:M:n:N:o:P:R:s:S:t:w:W:x:y:z:")) != -1) {
     /* ignore long options starting with '--', option '-O' and their arguments that are handled by configmodule */
     /* with this opstring getopt returns 1 for non-option arguments, refer to 'man 3 getopt' */
     if (c == 1 || c == '-' || c == 'O')
@@ -381,6 +383,10 @@ int main(int argc, char **argv)
 
     case 'W':
       nrUE_params.cfo_grid_search_bw_scs = atoi(optarg);
+      break;
+
+    case 'w':
+      nrUE_params.cfo_grid_search_step_div = atoi(optarg);
       break;
 
     /*
@@ -512,6 +518,7 @@ int main(int argc, char **argv)
       printf("-S Ending SNR, runs from SNR0 to SNR1\n");
       printf("-t Frame type: 0=FDD, 1=TDD (default). FDD: mu=0 uses band-1 (DL 2110 MHz/UL 1920 MHz), mu=1 uses band-3 (DL 1845 MHz/UL 1748 MHz)\n");
       printf("-W Total CFO grid search bandwidth in units of SCS, used with -G (default 6, i.e. +/-3xSCS)\n");
+      printf("-w CFO grid search step divisor, used with -G: step = SCS/w (default 2, i.e. SCS/2; larger = finer but slower)\n");
       printf("-x Transmission mode (1,2,6 for the moment)\n");
       printf("-y Number of TX antennas used in eNB\n");
       printf("-z Number of RX antennas used in UE\n");
@@ -820,6 +827,12 @@ int main(int argc, char **argv)
     int n_valid_sync = 0;
     int n_det_pss = 0, n_det_sss = 0, n_det_pbch = 0, n_det_mib = 0;
 
+    /* PSS estimator comparison (plain single-pass vs. coarse grid search), only
+     * computed when -G is given since the grid search is expensive. */
+    double sum_pss_plain = 0, sum_sq_err_pss_plain = 0;
+    double sum_pss_grid  = 0, sum_sq_err_pss_grid  = 0;
+    int n_weak_pss_plain = 0, n_weak_pss_grid = 0;
+
     for (trial = 0; trial < n_trials && !stop; trial++) {
 
       for (i=0; i<frame_length_complex_samples; i++) {
@@ -880,6 +893,42 @@ int main(int argc, char **argv)
       sum_cp += est_cp;
       double err_cp = cfo_total - est_cp;
       sum_sq_err_cp += err_cp * err_cp;
+
+      /* Side-by-side comparison of the plain single-pass PSS estimator vs. the
+       * coarse grid search, on the exact same rxdata. Only run with -G: the
+       * grid search is much more expensive than the rest of one trial. */
+      if (nrUE_params.cfo_grid_search) {
+        int nid2_plain = -1, nid2_grid = -1;
+        double cfo_plain_hz = 0.0, cfo_grid_hz = 0.0;
+        bool plain_detected = false, grid_detected = false;
+        nr_cfo_estimator_compare((const c16_t **)UE->common_vars.rxdata,
+                                 frame_parms,
+                                 0,
+                                 frame_parms->ssb_start_subcarrier,
+                                 nrUE_params.cfo_grid_search_bw_scs,
+                                 nrUE_params.cfo_grid_search_step_div,
+                                 &nid2_plain,
+                                 &cfo_plain_hz,
+                                 &plain_detected,
+                                 &nid2_grid,
+                                 &cfo_grid_hz,
+                                 &grid_detected);
+
+        sum_pss_plain += cfo_plain_hz;
+        double err_pss_plain = cfo_total - cfo_plain_hz;
+        sum_sq_err_pss_plain += err_pss_plain * err_pss_plain;
+        if (!plain_detected) n_weak_pss_plain++;
+
+        sum_pss_grid += cfo_grid_hz;
+        double err_pss_grid = cfo_total - cfo_grid_hz;
+        sum_sq_err_pss_grid += err_pss_grid * err_pss_grid;
+        if (!grid_detected) n_weak_pss_grid++;
+
+        printf("  [trial %3d] true=%.1f Hz  PSS-plain=%.1f Hz (err=%.1f%s)  PSS-grid=%.1f Hz (err=%.1f%s)\n",
+               trial, cfo_total,
+               cfo_plain_hz, err_pss_plain, plain_detected ? "" : ", weak",
+               cfo_grid_hz, err_pss_grid, grid_detected ? "" : ", weak");
+      }
 
       if (n_trials==1) {
         LOG_M("rxsig0.m", "rxs0", UE->common_vars.rxdata[0], frame_parms->samples_per_frame, 1, 1);
@@ -1096,6 +1145,22 @@ int main(int argc, char **argv)
            sqrt(sum_sq_err_cp / n_trials),
            n_trials);
 
+    /* Head-to-head: plain single-pass PSS estimator vs. coarse grid search,
+     * same rxdata, same trials (only computed with -G). Lower RMS_err wins. */
+    if (nrUE_params.cfo_grid_search) {
+      printf("  PSS-plain estimator (single-pass, range +/-SCS): mean=%.2f Hz  RMS_err=%.2f Hz  (all %d trials, %d weak-peak)\n",
+             sum_pss_plain / n_trials,
+             sqrt(sum_sq_err_pss_plain / n_trials),
+             n_trials, n_weak_pss_plain);
+      printf("  PSS-grid  estimator (grid search, range set by -W, step set by -w=SCS/%d): mean=%.2f Hz  RMS_err=%.2f Hz  (all %d trials, %d weak-peak)\n",
+             nrUE_params.cfo_grid_search_step_div > 0 ? nrUE_params.cfo_grid_search_step_div : 2,
+             sum_pss_grid / n_trials,
+             sqrt(sum_sq_err_pss_grid / n_trials),
+             n_trials, n_weak_pss_grid);
+      printf("  --> %s is estimating better at this operating point (lower RMS_err)\n",
+             sqrt(sum_sq_err_pss_grid / n_trials) < sqrt(sum_sq_err_pss_plain / n_trials) ? "PSS-grid" : "PSS-plain");
+    }
+
     /* Doppler regression across trials.
      * Model: f_est[k] = CFO + (doppler_hz × T_ssb_s) × k
      * Regression slope (Hz/trial) → Doppler frequency (Hz) via ÷ T_ssb_s. */
@@ -1124,6 +1189,10 @@ int main(int argc, char **argv)
     /* ---- Store this (SNR, CFO) point in the sweep results table --------- */
     if (n_sweep_pts < MAX_SWEEP_PTS) {
       double rmse_s = (n_valid_sync > 0) ? sqrt(sum_sq_err_sync / n_valid_sync) : -1.0;
+      /* Plain vs. grid comparison RMSE, only computed when -G was passed (see
+       * sum_pss_plain/sum_pss_grid accumulation above); -1 marks "not run". */
+      double rmse_plain = nrUE_params.cfo_grid_search ? sqrt(sum_sq_err_pss_plain / n_trials) : -1.0;
+      double rmse_grid  = nrUE_params.cfo_grid_search ? sqrt(sum_sq_err_pss_grid / n_trials) : -1.0;
       sweep_results[n_sweep_pts++] = (sweep_row_t){
         .snr_db    = SNR,
         .eps       = cur_cfo / scs,
@@ -1134,6 +1203,8 @@ int main(int argc, char **argv)
         .p_mib     = (double)n_det_mib  / n_trials,
         .rmse_hz   = rmse_s,
         .rmse_norm = (rmse_s >= 0.0) ? rmse_s / scs : -1.0,
+        .rmse_plain_hz = rmse_plain,
+        .rmse_grid_hz  = rmse_grid,
       };
     }
 
@@ -1157,18 +1228,23 @@ int main(int argc, char **argv)
   /* ---- Performance summary table --------------------------------------- */
   if (n_sweep_pts > 0) {
     printf("\n=== Performance Summary (%d measurement points) ===\n", n_sweep_pts);
-    printf("%-8s %-10s %-10s %-7s %-7s %-7s %-7s %-10s %-10s\n",
+    if (nrUE_params.cfo_grid_search)
+      printf("(RMSE_plain/RMSE_grid: PSS-plain vs. PSS-grid comparison, from -G; -w=SCS/%d step, -W=%dxSCS width)\n",
+             nrUE_params.cfo_grid_search_step_div > 0 ? nrUE_params.cfo_grid_search_step_div : 2,
+             nrUE_params.cfo_grid_search_bw_scs > 0 ? nrUE_params.cfo_grid_search_bw_scs : 6);
+    printf("%-8s %-10s %-10s %-7s %-7s %-7s %-7s %-10s %-10s %-12s %-12s\n",
            "SNR_dB", "eps", "CFO_Hz", "P_PSS", "P_SSS", "P_PBCH", "P_MIB",
-           "RMSE_Hz", "RMSE_norm");
-    printf("%-8s %-10s %-10s %-7s %-7s %-7s %-7s %-10s %-10s\n",
+           "RMSE_Hz", "RMSE_norm", "RMSE_plain", "RMSE_grid");
+    printf("%-8s %-10s %-10s %-7s %-7s %-7s %-7s %-10s %-10s %-12s %-12s\n",
            "-------", "----------", "----------", "-------", "-------",
-           "-------", "-------", "----------", "----------");
+           "-------", "-------", "----------", "----------", "------------", "------------");
     for (int r = 0; r < n_sweep_pts; r++) {
       const sweep_row_t *row = &sweep_results[r];
-      printf("%-8.2f %-10.4f %-10.1f %-7.4f %-7.4f %-7.4f %-7.4f %-10.2f %-10.5f\n",
+      printf("%-8.2f %-10.4f %-10.1f %-7.4f %-7.4f %-7.4f %-7.4f %-10.2f %-10.5f %-12.2f %-12.2f\n",
              row->snr_db, row->eps, row->cfo_hz,
              row->p_pss, row->p_sss, row->p_pbch, row->p_mib,
-             row->rmse_hz, row->rmse_norm);
+             row->rmse_hz, row->rmse_norm,
+             row->rmse_plain_hz, row->rmse_grid_hz);
     }
     printf("\n");
   }
