@@ -23,6 +23,8 @@
 #include "PHY/INIT/nr_phy_init.h"
 #include "PHY/NR_TRANSPORT/nr_transport_proto.h"
 #include "PHY/NR_UE_TRANSPORT/nr_transport_proto_ue.h"
+#include "PHY/NR_REFSIG/pss_nr.h"
+#include "PHY/NR_REFSIG/sss_nr.h"
 #include "PHY/NR_UE_ESTIMATION/nr_estimation.h"
 #include "PHY/nr_phy_common/inc/nr_phy_common.h"
 #include "PHY/phy_vars.h"
@@ -896,11 +898,13 @@ int main(int argc, char **argv)
 
       /* Side-by-side comparison of the plain single-pass PSS estimator vs. the
        * coarse grid search, on the exact same rxdata. Only run with -G: the
-       * grid search is much more expensive than the rest of one trial. */
+       * grid search is much more expensive than the rest of one trial.
+       * Hoisted out of the block below so cfo_grid_hz is still available
+       * afterward, for the direct-decode pre-compensation step. */
+      int nid2_plain = -1, nid2_grid = -1;
+      double cfo_plain_hz = 0.0, cfo_grid_hz = 0.0;
+      bool plain_detected = false, grid_detected = false;
       if (nrUE_params.cfo_grid_search) {
-        int nid2_plain = -1, nid2_grid = -1;
-        double cfo_plain_hz = 0.0, cfo_grid_hz = 0.0;
-        bool plain_detected = false, grid_detected = false;
         nr_cfo_estimator_compare((const c16_t **)UE->common_vars.rxdata,
                                  frame_parms,
                                  0,
@@ -930,6 +934,91 @@ int main(int argc, char **argv)
                cfo_grid_hz, err_pss_grid, grid_detected ? "" : ", weak");
       }
 
+      /* Direct-decode path (no -I) pre-compensation + PSS/SSS diagnostic.
+       * Unlike the -I path, this branch otherwise applies zero CFO correction
+       * before its first decode attempt (only the -j DMRS loop refines
+       * afterward, and only if -j>0), and never checks PSS/SSS at all since
+       * the SSB position/Nid_cell are assumed known (ground truth). Add:
+       * (a) a real pre-compensation using whichever PSS estimator matches -G,
+       * (b) an independent PSS/SSS-based cell-ID check, purely diagnostic. */
+      if (UE->is_synchronized == 1) {
+        double precomp_hz;
+        int nid2_for_sss = -1;
+        bool pss_ok = false;
+
+        if (nrUE_params.cfo_grid_search) {
+          precomp_hz = cfo_grid_hz; // already computed by the -G block above
+          nid2_for_sss = nid2_grid;
+          pss_ok = grid_detected;
+        } else {
+          __attribute__((aligned(32))) c16_t pssTimePre[NUMBER_PSS_SEQUENCE][frame_parms->ofdm_symbol_size];
+          for (int nid2 = 0; nid2 < NUMBER_PSS_SEQUENCE; nid2++)
+            generate_pss_nr_time(frame_parms, nid2, frame_parms->ssb_start_subcarrier, pssTimePre[nid2]);
+          int nid2_pre = -1, pss_peak_pre = 0, pss_avg_pre = 0, freq_offset_pss_pre = 0;
+          const int sync_pos_pre = pss_synchro_nr((const c16_t **)UE->common_vars.rxdata,
+                                                  frame_parms,
+                                                  pssTimePre,
+                                                  0, // search_frame_id
+                                                  true, // fo_flag
+                                                  -1, // blind search over all 3 Nid2
+                                                  &nid2_pre,
+                                                  &freq_offset_pss_pre,
+                                                  &pss_peak_pre,
+                                                  &pss_avg_pre);
+          precomp_hz = (double)freq_offset_pss_pre;
+          nid2_for_sss = nid2_pre;
+          pss_ok = (sync_pos_pre >= frame_parms->nb_prefix_samples) && (nid2_pre >= 0);
+        }
+        apply_freq_rotation(UE->common_vars.rxdata, frame_parms, precomp_hz, frame_parms->samples_per_frame);
+
+        /* Independent SSS check: build the SSB-relative (0=PSS,1=PBCH,2=SSS,3=PBCH)
+         * frequency-domain block at the known SSB position (same sample-offset
+         * formula nr_initial_sync() uses), then run rx_sss_nr() with the
+         * PSS-estimated Nid2 to get an independent Nid1/Nid_cell estimate. */
+        int detected_nid_cell = -1;
+        bool sss_ok = false;
+        if (pss_ok) {
+          const int mu_local = frame_parms->numerology_index;
+          const int n_symb_prefix0 = (UE->symbol_offset / (7 * (1 << mu_local))) + 1;
+          const int sample_offset_ssb =
+              n_symb_prefix0 * (frame_parms->ofdm_symbol_size + frame_parms->nb_prefix_samples0)
+              + (UE->symbol_offset - n_symb_prefix0) * (frame_parms->ofdm_symbol_size + frame_parms->nb_prefix_samples);
+          const uint32_t rxdataF_ssb_sz = frame_parms->samples_per_slot_wCP;
+          __attribute__((aligned(32))) c16_t rxdataF_ssb[frame_parms->nb_antennas_rx][rxdataF_ssb_sz];
+          for (int i = 0; i < NR_N_SYMBOLS_SSB; i++)
+            nr_slot_fep(NULL, frame_parms, 0, i, rxdataF_ssb, link_type_dl, sample_offset_ssb, UE->common_vars.rxdata);
+
+          int32_t sss_metric = 0;
+          uint8_t sss_phase = 0;
+          int freq_offset_sss = 0;
+          sss_ok = rx_sss_nr(frame_parms,
+                             nid2_for_sss,
+                             -1, // blind search over all Nid1
+                             (int)lround(precomp_hz),
+                             frame_parms->ssb_start_subcarrier,
+                             &detected_nid_cell,
+                             &sss_metric,
+                             &sss_phase,
+                             &freq_offset_sss,
+                             rxdataF_ssb)
+                   && (detected_nid_cell >= 0);
+        }
+
+        const int true_nid1 = GET_NID1(Nid_cell), true_nid2 = GET_NID2(Nid_cell);
+        const int est_nid1 = sss_ok ? GET_NID1(detected_nid_cell) : -1;
+        printf("  [trial %3d] PSS %-12s (Nid2=%2d)  SSS %-12s (Nid1=%3d)  "
+               "True Nid_cell=%3d (Nid1=%3d,Nid2=%d)  Est Nid_cell=%-4s (Nid1=%3d,Nid2=%2d)  %s\n",
+               trial,
+               pss_ok ? "detected" : "NOT detected", nid2_for_sss,
+               sss_ok ? "detected" : "NOT detected", est_nid1,
+               Nid_cell, true_nid1, true_nid2,
+               sss_ok ? "yes" : "N/A", est_nid1, nid2_for_sss,
+               sss_ok ? (detected_nid_cell == Nid_cell ? "MATCH" : "MISMATCH") : "");
+
+        printf("  [trial %3d] direct-decode pre-compensation (%s): %.1f Hz\n",
+               trial, nrUE_params.cfo_grid_search ? "grid-search" : "plain PSS", precomp_hz);
+      }
+
       if (n_trials==1) {
         LOG_M("rxsig0.m", "rxs0", UE->common_vars.rxdata[0], frame_parms->samples_per_frame, 1, 1);
         if (gNB->frame_parms.nb_antennas_tx > 1)
@@ -946,6 +1035,24 @@ int main(int argc, char **argv)
         /* Track per-stage detection from new nr_initial_sync_t fields */
         if (ret.pss_detected) n_det_pss++;
         if (ret.sss_detected) n_det_sss++;
+
+        /* True vs. estimated cell ID: nr_initial_sync() writes frame_parms->Nid_cell
+         * only on success (ret.cell_detected), so it can't be trusted otherwise --
+         * it may still hold a stale value from an earlier successful trial. */
+        {
+          const int true_nid1 = GET_NID1(Nid_cell), true_nid2 = GET_NID2(Nid_cell);
+          const int est_nid_cell = ret.cell_detected ? UE->frame_parms.Nid_cell : -1;
+          const int est_nid1 = ret.cell_detected ? GET_NID1(est_nid_cell) : -1;
+          const int est_nid2 = ret.cell_detected ? GET_NID2(est_nid_cell) : -1;
+          printf("  [trial %3d] PSS %-12s  SSS %-12s  "
+                 "True Nid_cell=%3d (Nid1=%3d,Nid2=%d)  Est Nid_cell=%-4s (Nid1=%3d,Nid2=%2d)  %s\n",
+                 trial,
+                 ret.pss_detected ? "detected" : "NOT detected",
+                 ret.sss_detected ? "detected" : "NOT detected",
+                 Nid_cell, true_nid1, true_nid2,
+                 ret.cell_detected ? "yes" : "N/A", est_nid1, est_nid2,
+                 ret.cell_detected ? (est_nid_cell == Nid_cell ? "MATCH" : "MISMATCH") : "");
+        }
 
         if (!ret.cell_detected) {
           n_errors++;
