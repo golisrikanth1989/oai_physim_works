@@ -63,6 +63,7 @@ unsigned short config_frames[4] = {2,9,11,13};
 
 #include "nr_nas_msg.h"
 #include "actor.h"
+#include "common/utils/ue_location/ue_location.h"
 
 THREAD_STRUCT thread_struct;
 nrUE_params_t nrUE_params = {0};
@@ -287,6 +288,7 @@ int main(int argc, char **argv)
 
   nrue_set_ru_params(uniqCfg);
   nrue_set_cell_params(uniqCfg);
+  ue_location_init(NB_UE_INST);
 
   init_NR_UE(NB_UE_INST,
              get_nrUE_params()->uecap_file,

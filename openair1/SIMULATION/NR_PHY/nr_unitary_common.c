@@ -11,7 +11,6 @@
 #include "openair2/NR_PHY_INTERFACE/NR_IF_Module.h"
 #include "openair2/NR_UE_PHY_INTERFACE/NR_IF_Module.h"
 #include "openair1/PHY/defs_nr_UE.h"
-#include "position_interface.h"
 
 // Define signal handler to attempt graceful termination
 bool stop = false;

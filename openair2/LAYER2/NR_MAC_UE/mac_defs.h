@@ -40,7 +40,7 @@
 #include "NR_ServingCellConfigCommonSIB.h"
 
 /* position_t */
-#include "executables/position_interface.h"
+#include "common/utils/ue_location/ue_location_types.h"
 
 // ==========
 // NR UE defs

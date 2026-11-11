@@ -12,7 +12,7 @@
 #include "fapi_nr_ue_constants.h"
 #include "PHY/impl_defs_nr.h"
 #include "common/utils/nr/nr_common.h"
-#include "executables/position_interface.h"
+#include "common/utils/ue_location/ue_location_types.h"
 
 #define NFAPI_UE_MAX_NUM_CB 8
 #define NFAPI_MAX_NUM_UL_PDU 255

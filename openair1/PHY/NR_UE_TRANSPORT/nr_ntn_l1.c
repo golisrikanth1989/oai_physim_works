@@ -3,6 +3,7 @@
  */
 
 #include "PHY/NR_UE_TRANSPORT/nr_transport_proto_ue.h"
+#include "common/utils/ue_location/ue_location.h"
 
 void fix_ntn_epoch_hfn(PHY_VARS_NR_UE *UE, int hfn, int frame)
 {
